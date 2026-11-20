@@ -1,1 +1,14 @@
+# macOS
 .DS_Store
+
+# VS Code & extensions
+.vscode/
+tempCodeRunnerFile.*
+
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+.pytest_cache/
+.venv/
+venv/
