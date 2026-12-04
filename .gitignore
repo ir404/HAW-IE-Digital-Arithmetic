@@ -12,3 +12,6 @@ __pycache__/
 .pytest_cache/
 .venv/
 venv/
+
+lecture_slides/
+data/
