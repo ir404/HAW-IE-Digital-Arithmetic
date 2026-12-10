@@ -20,7 +20,6 @@ Evaluated arithmetic modes:
 
 from __future__ import annotations
 
-import math
 import os
 import sys
 import time
@@ -35,14 +34,14 @@ for _p in (_FP8_DIR, _THIS_DIR):
         sys.path.insert(0, _p)
 
 from fp8_152 import FP8_152  # noqa: E402
-from huynh_dnn import HuynhDNN, load_mnist, sigmoid  # noqa: E402
+from huynh_dnn import HuynhDNN, load_mnist, relu  # noqa: E402
 
 
 class FP8_152_Engine:
     """
     Bit-exact LUT-accelerated execution engine built directly from FP8_152.
 
-    Every entry in ADD_LUT, MUL_LUT, DECODE_LUT, and SIGMOID_LUT is generated
+    Every entry in ADD_LUT, MUL_LUT, DECODE_LUT, and RELU_LUT is generated
     directly by calling `FP8_152` methods, guaranteeing exact bit-level fidelity.
     """
 
@@ -62,19 +61,15 @@ class FP8_152_Engine:
                 self.add_lut[a, b] = oa.add(ob).to_bits()
                 self.mul_lut[a, b] = oa.mul(ob).to_bits()
 
-        # 256-entry exact activation LUT for logistic sigmoid f(t) = 1 / (1 + e^-t)
-        self.sigmoid_lut = np.empty(256, dtype=np.uint8)
+        # 256-entry exact activation LUT for ReLU f(t) = max(0, t)
+        self.relu_lut = np.empty(256, dtype=np.uint8)
         for b, ob in enumerate(objs):
             if ob.is_nan():
-                self.sigmoid_lut[b] = FP8_152.nan().to_bits()
-            elif ob.is_inf():
-                # sigmoid(+inf) = 1.0, sigmoid(-inf) = 0.0
-                val = 0.0 if ob.sign else 1.0
-                self.sigmoid_lut[b] = FP8_152.from_float(val).to_bits()
+                self.relu_lut[b] = FP8_152.nan().to_bits()
+            elif ob.sign == 1:
+                self.relu_lut[b] = FP8_152.zero(0).to_bits()
             else:
-                t = ob.to_float()
-                sig = 1.0 / (1.0 + math.exp(-max(-60.0, min(60.0, t))))
-                self.sigmoid_lut[b] = FP8_152.from_float(sig).to_bits()
+                self.relu_lut[b] = ob.to_bits()
 
         self.zero_bits = np.uint8(FP8_152.zero(0).to_bits())
         self.one_bits = np.uint8(FP8_152.from_float(1.0).to_bits())
@@ -160,15 +155,17 @@ class FP8_152_Engine:
 
     def forward_direct_objects(self, model: HuynhDNN, x_single: np.ndarray) -> np.ndarray:
         """
-        Reference single-sample forward pass calling FP8_152 Python objects directly
-        in Huynh's sequential MAC order. Used to prove bit-exactness of the LUT engine.
+        Reference single-sample forward propagation calling FP8_152 Python objects
+        directly in Huynh's sequential MAC order. Used to prove bit-exactness of
+        the LUT engine.
         """
         a = [FP8_152.from_float(float(v)) for v in x_single]
         one = FP8_152.from_float(1.0)
 
-        for w_k in model.weights:
+        for layer_idx, w_k in enumerate(model.weights):
             a_aug = a + [one]
             n_out, n_in = w_k.shape
+            is_hidden = layer_idx < model.num_layers - 1
             next_a = []
             for neuron_idx in range(n_out):
                 acc = FP8_152.zero(0)
@@ -177,14 +174,16 @@ class FP8_152_Engine:
                     w_fp8 = FP8_152.from_float(float(w_row[i]))
                     prod = w_fp8.mul(a_aug[i])
                     acc = acc.add(prod)
-                # Sigmoid activation
-                if acc.is_nan():
-                    act = FP8_152.nan()
-                elif acc.is_inf():
-                    act = FP8_152.from_float(0.0 if acc.sign else 1.0)
+                # ReLU on hidden layers; raw linear logits on the output layer
+                if is_hidden:
+                    if acc.is_nan():
+                        act = FP8_152.nan()
+                    elif acc.sign == 1:
+                        act = FP8_152.zero(0)
+                    else:
+                        act = acc
                 else:
-                    t = acc.to_float()
-                    act = FP8_152.from_float(1.0 / (1.0 + math.exp(-max(-60.0, min(60.0, t)))))
+                    act = acc
                 next_a.append(act)
             a = next_a
 
@@ -198,12 +197,12 @@ class FP8_152_Engine:
         a_bits = self.encode_array(np.atleast_2d(x))
         a = self.decode_array(a_bits)
 
-        for w_k in model.weights:
+        for layer_idx, w_k in enumerate(model.weights):
             w_q = self.decode_array(self.encode_array(w_k))
             ones = np.ones((a.shape[0], 1), dtype=np.float32)
             a_aug = np.hstack([a, ones])
             z = a_aug @ w_q.T
-            a_fp32 = sigmoid(z)
+            a_fp32 = relu(z) if layer_idx < model.num_layers - 1 else z
             # Quantize layer output back to FP8_152
             a = self.decode_array(self.encode_array(a_fp32))
 
@@ -221,7 +220,7 @@ class FP8_152_Engine:
         w_bits_list = [self.encode_array(w) for w in model.weights]
         add_lut = self.add_lut
         mul_lut = self.mul_lut
-        sig_lut = self.sigmoid_lut
+        relu_lut = self.relu_lut
 
         all_out_bits = np.empty((n_samples, model.layer_sizes[-1]), dtype=np.uint8)
         inf_pre_count = 0
@@ -232,7 +231,7 @@ class FP8_152_Engine:
             bs = end - start
             a_bits = self.encode_array(x2d[start:end])
 
-            for w_bits in w_bits_list:
+            for layer_idx, w_bits in enumerate(w_bits_list):
                 n_out, n_in = w_bits.shape
                 ones = np.full((bs, 1), self.one_bits, dtype=np.uint8)
                 a_aug = np.hstack([a_bits, ones])  # (bs, n_in)
@@ -249,7 +248,7 @@ class FP8_152_Engine:
                 inf_pre_count += int(np.sum((exp_field == 31) & (frac_field == 0)))
                 nan_pre_count += int(np.sum((exp_field == 31) & (frac_field != 0)))
 
-                a_bits = sig_lut[acc]
+                a_bits = relu_lut[acc] if layer_idx < model.num_layers - 1 else acc
 
             all_out_bits[start:end] = a_bits
 
@@ -267,7 +266,7 @@ class FP8_152_Engine:
         w_bits_list = [self.encode_array(w) for w in model.weights]
         add_lut = self.add_lut
         mul_lut = self.mul_lut
-        sig_lut = self.sigmoid_lut
+        relu_lut = self.relu_lut
 
         all_out_bits = np.empty((n_samples, model.layer_sizes[-1]), dtype=np.uint8)
         inf_pre_count = 0
@@ -278,7 +277,7 @@ class FP8_152_Engine:
             bs = end - start
             a_bits = self.encode_array(x2d[start:end])
 
-            for w_bits in w_bits_list:
+            for layer_idx, w_bits in enumerate(w_bits_list):
                 n_out, n_in = w_bits.shape
                 ones = np.full((bs, 1), self.one_bits, dtype=np.uint8)
                 a_aug = np.hstack([a_bits, ones])  # (bs, n_in)
@@ -304,7 +303,7 @@ class FP8_152_Engine:
                 inf_pre_count += int(np.sum((exp_field == 31) & (frac_field == 0)))
                 nan_pre_count += int(np.sum((exp_field == 31) & (frac_field != 0)))
 
-                a_bits = sig_lut[acc]
+                a_bits = relu_lut[acc] if layer_idx < model.num_layers - 1 else acc
 
             all_out_bits[start:end] = a_bits
 

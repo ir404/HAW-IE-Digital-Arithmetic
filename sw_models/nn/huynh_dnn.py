@@ -1,15 +1,18 @@
 """
-Software Model of Huynh (2017) Deep Neural Network Accelerator Architecture.
+Software Model of Huynh (2017) Deep Neural Network Accelerator Architecture
+(Updated with ReLU Hidden Activations).
 
 Reference:
     Thang Viet Huynh, "Deep Neural Network Accelerator based on FPGA,"
     2017 4th NAFOSTED Conference on Information and Computer Science, pp. 254-257.
 
-Architecture details from the paper:
+Architecture details:
   - Fully-connected feedforward DNN with M computing layers (up to 8 layers).
-  - Forward propagation (Eq. 1 & 2, Algorithm 1):
-        x_{k+1} = f(W_k * x_k),   k = 1, ..., M
-    where f(t) = 1 / (1 + exp(-t)) is the logistic sigmoid activation function.
+  - Forward propagation (Algorithm 1):
+        x_{k+1} = f(W_k * x_k),   k = 1, ..., M - 1   (hidden layers)
+        output  = W_M * x_M                           (output layer logits)
+    where f(t) = max(0, t) is the ReLU activation function (replacing the
+    paper's logistic sigmoid for simpler FPGA hardware implementation).
   - Bias convention (Section II.D, Fig. 3):
     Each layer's weight matrix W_k has shape (n_out, n_in + 1), where the extra
     column holds the bias weight multiplied by a constant input of 1.0
@@ -33,10 +36,21 @@ from typing import Any
 import numpy as np
 
 
-def sigmoid(t: np.ndarray) -> np.ndarray:
-    """Numerically stable logistic sigmoid f(t) = 1 / (1 + exp(-t))."""
-    t_clipped = np.clip(t, -60.0, 60.0)
-    return 1.0 / (1.0 + np.exp(-t_clipped))
+def relu(t: np.ndarray) -> np.ndarray:
+    """Rectified Linear Unit activation: f(t) = max(0, t)."""
+    return np.maximum(np.float32(0.0), t)
+
+
+def relu_derivative(z: np.ndarray) -> np.ndarray:
+    """Derivative of ReLU with respect to pre-activation z: 1 if z > 0 else 0."""
+    return (z > 0.0).astype(np.float32)
+
+
+def softmax(logits: np.ndarray) -> np.ndarray:
+    """Numerically stable softmax used during training for cross-entropy loss."""
+    shifted = logits - np.max(logits, axis=-1, keepdims=True)
+    exp_vals = np.exp(shifted)
+    return exp_vals / np.sum(exp_vals, axis=-1, keepdims=True)
 
 
 def load_mnist(npz_path: str) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
@@ -56,7 +70,8 @@ def load_mnist(npz_path: str) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.nd
 
 class HuynhDNN:
     """
-    Software model of the Huynh (2017) fully-connected feedforward DNN.
+    Software model of the Huynh (2017) fully-connected feedforward DNN with ReLU
+    hidden activations and linear output logits.
 
     Stores augmented weight matrices W_k of shape (n_out, n_in + 1), matching
     the paper's Weight_Memory layout where the last column is the neuron bias.
@@ -71,10 +86,10 @@ class HuynhDNN:
 
         rng = np.random.default_rng(seed)
         self.weights: list[np.ndarray] = []
-        for n_in, n_out in zip(layer_sizes[:-1], layer_sizes[1:]):
-            # Xavier / Glorot uniform initialization suited for sigmoid activations
-            limit = np.sqrt(6.0 / (n_in + n_out))
-            w_mat = rng.uniform(-limit, limit, size=(n_out, n_in)).astype(np.float32)
+        for idx, (n_in, n_out) in enumerate(zip(layer_sizes[:-1], layer_sizes[1:])):
+            # He / Kaiming normal initialization suited for ReLU hidden layers
+            scale = np.sqrt(2.0 / n_in) if idx < self.num_layers - 1 else np.sqrt(1.0 / n_in)
+            w_mat = rng.normal(0.0, scale, size=(n_out, n_in)).astype(np.float32)
             bias_col = np.zeros((n_out, 1), dtype=np.float32)
             # Augmented matrix W_k: (n_out, n_in + 1)
             self.weights.append(np.hstack([w_mat, bias_col]))
@@ -87,19 +102,20 @@ class HuynhDNN:
         self, x: np.ndarray, return_cache: bool = False
     ) -> np.ndarray | tuple[np.ndarray, list[np.ndarray], list[np.ndarray]]:
         """
-        Standard FP32 batched forward pass following Algorithm 1:
-            for k in 1..M: x_{k+1} = sigmoid(W_k @ [x_k; 1])
+        Standard FP32 batched forward propagation following Algorithm 1:
+            Hidden layers (k = 1..M-1): x_{k+1} = ReLU(W_k @ [x_k; 1])
+            Output layer  (k = M)     : logits  = W_M @ [x_M; 1]
         """
         single = x.ndim == 1
         a = np.atleast_2d(x).astype(np.float32)
         activations = [a]
         pre_activations = []
 
-        for w_k in self.weights:
+        for k, w_k in enumerate(self.weights):
             ones = np.ones((a.shape[0], 1), dtype=np.float32)
             a_aug = np.hstack([a, ones])  # (batch, n_in + 1)
             z = a_aug @ w_k.T             # (batch, n_out)
-            a = sigmoid(z).astype(np.float32)
+            a = relu(z) if k < self.num_layers - 1 else z
             pre_activations.append(z)
             activations.append(a)
 
@@ -110,26 +126,25 @@ class HuynhDNN:
 
     def forward_fp16(self, x: np.ndarray) -> np.ndarray:
         """
-        IEEE FP16 (half-precision) forward pass matching the 2017 Huynh paper's
-        16-bit floating-point representation.
+        IEEE FP16 (half-precision) forward propagation matching the 2017 Huynh
+        paper's 16-bit floating-point representation with ReLU activations.
         """
         single = x.ndim == 1
         a = np.atleast_2d(x).astype(np.float16)
 
-        for w_k in self.weights:
+        for k, w_k in enumerate(self.weights):
             w16 = w_k.astype(np.float16)
             ones = np.ones((a.shape[0], 1), dtype=np.float16)
             a_aug = np.hstack([a, ones])
             z = a_aug @ w16.T
-            # Compute sigmoid and quantize output back to FP16
-            a = sigmoid(z.astype(np.float32)).astype(np.float16)
+            a = np.maximum(np.float16(0.0), z) if k < self.num_layers - 1 else z
 
         return a[0] if single else a
 
     def forward_hardware_sim_fp32(self, x_single: np.ndarray) -> np.ndarray:
         """
-        Single-sample forward pass explicitly mirroring Huynh's single physical
-        DNN_Layer architecture (Fig. 2 & Fig. 4):
+        Single-sample forward propagation explicitly mirroring Huynh's single
+        physical DNN_Layer architecture (Fig. 2 & Fig. 4):
           - Reuses S = max_neurons physical neurons across M logical layers.
           - Streams N = n_in + 1 inputs sequentially into parallel Dot_Product MACs.
         """
@@ -147,20 +162,96 @@ class HuynhDNN:
             for i in range(n_inputs):
                 acc = acc + w_k[:, i] * x_aug[i]
 
-            # Activation_Function unit (sigmoid)
-            neuron_reg[:n_out] = sigmoid(acc).astype(np.float32)
+            # Activation_Function unit: ReLU on hidden layers, linear logits on output
+            if layer_select < self.num_layers - 1:
+                neuron_reg[:n_out] = relu(acc)
+            else:
+                neuron_reg[:n_out] = acc
             current_in = neuron_reg[:n_out].copy()
 
         return current_in
 
+    def backpropagation(
+        self,
+        activations: list[np.ndarray],
+        pre_activations: list[np.ndarray],
+        y_onehot: np.ndarray,
+        weight_decay: float = 1e-4,
+    ) -> tuple[list[np.ndarray], float]:
+        """
+        Dedicated backpropagation step for softmax cross-entropy loss with ReLU
+        hidden layers.
+
+        Args:
+            activations: Cached layer outputs [x_1, a_1, ..., logits] from forward propagation.
+            pre_activations: Cached pre-activation values [z_1, ..., z_M] from forward propagation.
+            y_onehot: Ground-truth one-hot targets of shape (batch, num_classes).
+            weight_decay: L2 regularization factor applied to weights (excluding bias column).
+
+        Returns:
+            grads: List of gradient arrays matching self.weights shapes.
+            loss: Scalar mean cross-entropy loss for the mini-batch.
+        """
+        bs = y_onehot.shape[0]
+        logits = pre_activations[-1]
+        probs = softmax(logits)
+
+        # Categorical cross-entropy loss
+        eps = 1e-7
+        probs_clipped = np.clip(probs, eps, 1.0 - eps)
+        loss = float(-np.mean(np.sum(y_onehot * np.log(probs_clipped), axis=1)))
+
+        # Output layer gradient for softmax + cross-entropy: (probs - y_onehot) / bs
+        delta = (probs - y_onehot) / bs  # (bs, n_out)
+        grads: list[np.ndarray] = [np.empty_like(w) for w in self.weights]
+
+        for k in range(self.num_layers - 1, -1, -1):
+            a_prev = activations[k]
+            ones = np.ones((bs, 1), dtype=np.float32)
+            a_prev_aug = np.hstack([a_prev, ones])  # (bs, n_in + 1)
+
+            # Gradient w.r.t. augmented weight matrix W_k
+            grad_w = (delta.T @ a_prev_aug).astype(np.float32)
+            # Apply L2 weight decay only to weights (not the bias column)
+            if weight_decay > 0.0:
+                grad_w[:, :-1] += weight_decay * self.weights[k][:, :-1]
+            grads[k] = grad_w
+
+            # Propagate delta backward through W_k and ReLU derivative
+            if k > 0:
+                w_no_bias = self.weights[k][:, :-1]
+                delta = (delta @ w_no_bias) * relu_derivative(pre_activations[k - 1])
+
+        return grads, loss
+
+    def update_params(
+        self,
+        grads: list[np.ndarray],
+        velocities: list[np.ndarray],
+        lr: float,
+        momentum: float = 0.9,
+    ) -> None:
+        """
+        Updates all layer weight matrices in-place using SGD with momentum.
+
+        Args:
+            grads: Gradients computed by backpropagation().
+            velocities: Per-layer momentum velocity buffers (updated in-place).
+            lr: Current learning rate.
+            momentum: Momentum coefficient.
+        """
+        for k in range(self.num_layers):
+            velocities[k] = momentum * velocities[k] - lr * grads[k]
+            self.weights[k] += velocities[k]
+
     def predict(self, x: np.ndarray, precision: str = "fp32") -> np.ndarray:
         if precision == "fp32":
-            probs = self.forward_fp32(x)
+            logits = self.forward_fp32(x)
         elif precision == "fp16":
-            probs = self.forward_fp16(x)
+            logits = self.forward_fp16(x)
         else:
             raise ValueError(f"Unsupported precision: {precision}")
-        return np.argmax(probs, axis=-1)
+        return np.argmax(logits, axis=-1)
 
     def evaluate(self, x: np.ndarray, y: np.ndarray, precision: str = "fp32") -> float:
         preds = self.predict(x, precision=precision)
@@ -172,22 +263,18 @@ class HuynhDNN:
         y_train: np.ndarray,
         x_val: np.ndarray | None = None,
         y_val: np.ndarray | None = None,
-        epochs: int = 35,
+        epochs: int = 25,
         batch_size: int = 64,
-        lr: float = 0.25,
+        lr: float = 0.05,
         momentum: float = 0.9,
         weight_decay: float = 1e-4,
-        lr_decay: float = 0.96,
+        lr_decay: float = 0.95,
         seed: int = 42,
         verbose: bool = True,
     ) -> dict[str, list[float]]:
         """
         Off-line backpropagation training with mini-batch SGD + momentum in FP32
         (mirroring Section III.A of Huynh 2017).
-
-        Uses binary cross-entropy loss on the sigmoid output layer, which yields
-        the clean output delta (a_M - y_onehot) and avoids sigmoid saturation
-        slowdowns during training.
         """
         rng = np.random.default_rng(seed)
         n_samples = x_train.shape[0]
@@ -211,39 +298,17 @@ class HuynhDNN:
                 yb = y_shuf[start : start + batch_size]
                 bs = xb.shape[0]
 
-                # Forward pass
-                out, activations, _ = self.forward_fp32(xb, return_cache=True)
+                # 1. Forward propagation
+                _, activations, pre_activations = self.forward_fp32(xb, return_cache=True)
 
-                # Binary cross-entropy loss (for logging)
-                eps = 1e-7
-                out_c = np.clip(out, eps, 1.0 - eps)
-                loss = -np.mean(
-                    np.sum(yb * np.log(out_c) + (1.0 - yb) * np.log(1.0 - out_c), axis=1)
+                # 2. Backpropagation
+                grads, loss = self.backpropagation(
+                    activations, pre_activations, yb, weight_decay=weight_decay
                 )
                 epoch_loss += loss * bs
 
-                # Backpropagation: output delta for sigmoid + BCE is (a_M - y)
-                delta = (out - yb) / bs  # (bs, n_out)
-
-                for k in range(self.num_layers - 1, -1, -1):
-                    a_prev = activations[k]
-                    ones = np.ones((bs, 1), dtype=np.float32)
-                    a_prev_aug = np.hstack([a_prev, ones])  # (bs, n_in + 1)
-
-                    # Gradient w.r.t. augmented W_k
-                    grad_w = delta.T @ a_prev_aug
-                    # Apply L2 weight decay only to weights (not bias column)
-                    if weight_decay > 0.0:
-                        grad_w[:, :-1] += weight_decay * self.weights[k][:, :-1]
-
-                    # Propagate delta to previous layer before updating W_k
-                    if k > 0:
-                        w_no_bias = self.weights[k][:, :-1]
-                        delta = (delta @ w_no_bias) * (a_prev * (1.0 - a_prev))
-
-                    # SGD with momentum
-                    velocities[k] = momentum * velocities[k] - current_lr * grad_w
-                    self.weights[k] += velocities[k]
+                # 3. Parameter update (SGD with momentum)
+                self.update_params(grads, velocities, current_lr, momentum=momentum)
 
             current_lr *= lr_decay
             avg_loss = epoch_loss / n_samples
@@ -292,8 +357,8 @@ if __name__ == "__main__":
     # Train both optimal 2-hidden-layer topologies from Huynh (2017) Table III
     for topo in ([784, 40, 40, 10], [784, 126, 126, 10]):
         dnn = HuynhDNN(topo, seed=42)
-        print(f"\n=== Training Huynh DNN {dnn.topology_str} (S={dnn.max_neurons} physical neurons) ===")
-        dnn.train_sgd(x_train, y_train, x_test, y_test, epochs=35, batch_size=64, lr=0.25)
+        print(f"\n=== Training Huynh DNN (ReLU) {dnn.topology_str} (S={dnn.max_neurons} physical neurons) ===")
+        dnn.train_sgd(x_train, y_train, x_test, y_test, epochs=25, batch_size=64, lr=0.05)
 
         fp32_acc = dnn.evaluate(x_test, y_test, precision="fp32")
         fp16_acc = dnn.evaluate(x_test, y_test, precision="fp16")
