@@ -1,0 +1,1059 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>MNIST 784→126→126→10 · FP32 vs FP8 [1,5,2]</title>
+<style>
+*{box-sizing:border-box}
+body{margin:0;color:#f4f2ed;background:#060606;color-scheme:dark;font:15px -apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,Arial,sans-serif;--accent:#ffab62;--cyan:#72cde9;--dim:#a3a29f;--rule:#2b2b2b;--mono:ui-monospace,Menlo,Consolas,monospace}
+main{width:96%;max-width:2100px;margin:auto}
+header,.line,footer,.controls,.result,#history,figure,.mode-bar{display:flex;align-items:center}
+header,.line,footer,.result{justify-content:space-between}
+header{padding:1.6vh 0;border-bottom:1px solid var(--rule);gap:16px;flex-wrap:wrap}
+.title-wrap{display:flex;align-items:baseline;gap:22px;flex-wrap:wrap}
+h1{font-size:clamp(24px,2.2vw,40px);font-weight:510;letter-spacing:-.05em;margin:0;line-height:1.1}
+h1 i{font-family:Georgia,serif;font-weight:400;letter-spacing:-.03em}
+small,h2,footer,button,summary,#status,#history,.result aside,.cmp-box{font:12px var(--mono);color:var(--dim)}
+small,h2{text-transform:uppercase;letter-spacing:.105em;font-size:11px;margin:0}
+header small{color:var(--accent)}
+.controls{gap:16px;flex-wrap:wrap}
+button,summary{cursor:pointer;transition:color .15s,background .15s,border-color .15s}
+button{background:none;border:none;padding:6px 0;white-space:nowrap;color:var(--dim)}
+button:hover,summary:hover{color:#fff}
+button:active{color:var(--accent)}
+button:focus-visible,summary:focus-visible{outline:1px solid var(--accent);outline-offset:3px}
+#next{color:#f5f3ed}
+#next:hover,#play:hover,#diffbtn:hover{color:var(--accent)}
+#play{min-width:98px;text-align:right}
+.mode-toggle{display:inline-flex;border:1px solid #3a3a3a;border-radius:4px;overflow:hidden;background:#101010}
+.mode-toggle button{padding:5px 11px;font-size:11px;letter-spacing:.06em;text-transform:uppercase;color:#9b9a96}
+.mode-toggle button.active{background:#261a0e;color:var(--accent);font-weight:600}
+.mode-toggle button.active.fp8{background:#0e2229;color:var(--cyan)}
+#full{border-left:1px solid #393939;padding-left:16px;display:flex;align-items:center;gap:7px}
+#full svg{width:16px;height:16px;stroke:currentColor;fill:none;stroke-width:1.6}
+#fullnote{color:#ffb36d;font:12px var(--mono)}
+
+section{display:grid;grid-template-columns:21% 60% 16%;gap:1.5%;padding:1.2vh 0;align-items:center}
+.line{height:30px}
+#clear{color:#e6e3db}
+#clear:hover{color:var(--accent)}
+canvas{display:block;width:100%}
+#pad{touch-action:none;cursor:crosshair;background:radial-gradient(#2d2d2d 1px,transparent 1.2px) center/7.1428% 7.1428%,#0b0b0b;outline:1px solid #383838;border-radius:3px}
+.paper{position:relative;margin:12px auto;width:min(100%,41vh)}
+.paper:after,.paper:before{position:absolute;content:"";width:13px;height:13px;pointer-events:none}
+.paper:before{left:-1px;top:-1px;border-top:1px solid #aaa;border-left:1px solid #aaa}
+.paper:after{right:-1px;bottom:-1px;border-bottom:1px solid #aaa;border-right:1px solid #aaa}
+#status{font-size:12px;min-height:30px;line-height:1.4}
+
+#examine{position:relative}
+#focus{position:absolute;top:0.6%;width:100%;pointer-events:none;color:#e4d6c5;font:12px var(--mono);text-align:center;min-height:18px;z-index:2}
+#net{height:clamp(350px,56vh,920px);object-fit:contain;cursor:crosshair}
+
+.result{align-items:baseline;margin:2px 0 8px;color:var(--accent)}
+.result.fp8-mode{color:var(--cyan)}
+#num{font-size:min(5.8vw,9.5vh);line-height:1.05;font-weight:450;letter-spacing:-.06em}
+.result aside{text-align:right;font-size:11px}
+#score{display:block;font-size:clamp(17px,1.5vw,28px);color:#faf7ee;letter-spacing:-.05em;margin-bottom:3px}
+.cmp-box{padding:7px 9px;margin-bottom:10px;background:#101010;border:1px solid #262626;border-radius:3px;font-size:11px;line-height:1.45;color:#c9c7c1}
+.cmp-box .tag-fp32{color:var(--accent)}
+.cmp-box .tag-fp8{color:var(--cyan)}
+.cmp-box .mismatch{color:#ff7b7b;font-weight:600}
+#bars div{display:flex;align-items:center;gap:8px;height:clamp(18px,2.55vh,33px);font:12px var(--mono);color:#999}
+em{height:4px;background:#242424;flex:1;position:relative}
+u{display:block;height:100%;background:#a7a198}
+strong{width:50px;text-align:right;font-weight:400}
+
+.studio{display:grid;grid-template-columns:20% 34% 22% 18%;gap:2%;align-items:center;border-top:1px solid var(--rule);padding:1.5vh 0;font:12px var(--mono);color:#aaa;min-height:20vh}
+.studio article{min-width:0}
+#epoch,.metric{color:#f4f3ec;font-size:clamp(17px,1.45vw,28px);letter-spacing:-.05em;margin:5px 0;display:block;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.studio button{color:var(--accent);font:12px var(--mono)}
+input[type=range]{width:100%;accent-color:var(--accent);cursor:ew-resize;margin:6px 0}
+#heat{height:clamp(74px,12vh,190px);cursor:crosshair;border:1px solid #222}
+#loss,#trace{height:clamp(44px,7.2vh,100px)}
+.studio .line{height:24px}
+#pos{color:#ffb36d}
+#neg{color:#72cde9}
+#fp8bits{font-size:11px;color:#8ccfe0;min-height:16px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+
+footer{border-block:1px solid var(--rule);min-height:52px;padding:6px 0;gap:16px;flex-wrap:wrap}
+#history{gap:18px;flex:1;overflow:hidden}
+figure{margin:0;gap:6px;color:var(--accent);font-size:15px}
+figure canvas{width:34px;height:34px;background:#121212;border:1px solid #262626}
+figure span{color:#777;font-size:12px}
+#accuracy{font-size:12px;text-align:right}
+
+details{padding:18px 0 34px}
+summary{font-size:12px}
+p{max-width:860px;color:#bbb;line-height:1.6}
+#chart{max-width:780px}
+
+@media(max-width:1024px){
+  section{grid-template-columns:25% 49% 23%}
+  .studio{grid-template-columns:47% 49%;gap:16px 4%}
+}
+@media(max-width:780px){
+  section{grid-template-columns:47% 47%;gap:14px 6%}
+  #examine{grid-area:2/1/3/3}
+  #net{height:auto}
+  #num{font-size:56px}
+  .studio{grid-template-columns:100%;gap:16px}
+}
+</style>
+</head>
+<body>
+<main>
+  <header>
+    <div class="title-wrap">
+      <h1>Handwritten <i>digits</i></h1>
+      <small>Huynh MLP &nbsp;/&nbsp; 784 → 126 → 126 → 10 (ReLU)</small>
+      <div class="mode-toggle" role="group" aria-label="Weight precision mode">
+        <button id="btn-fp32" class="active" title="32-bit IEEE Floating-Point weights (Press Q to toggle)">FP32</button>
+        <button id="btn-fp8" class="fp8" title="8-bit FP8 [1,5,2] Post-Training Quantized weights (Press Q to toggle)">FP8 [1,5,2]</button>
+      </div>
+    </div>
+    <div class="controls">
+      <button id="diffbtn" title="Cycle test digits where FP32 and FP8 [1,5,2] predictions differ">FP32 ≠ FP8</button>
+      <button id="wrong">View a mistake</button>
+      <button id="next">Next sample →</button>
+      <button id="play">▷ Play demo</button>
+      <button id="full" title="Full screen (F)">
+        <svg viewBox="0 0 20 20"><path d="M2 8V2H8M12 2H18V8M18 12V18H12M8 18H2V12"/></svg>
+        <span id="fulltext">Full screen</span>
+      </button>
+    </div>
+  </header>
+  <div id="fullnote"></div>
+
+  <section>
+    <div>
+      <div class="line"><h2>Input (28×28)</h2><button id="clear" title="Clear drawing (C)">Clear ↺</button></div>
+      <div class="paper"><canvas id="pad" width="320" height="320" aria-label="Draw one digit from zero to nine"></canvas></div>
+      <div id="status"></div>
+    </div>
+
+    <div id="examine">
+      <div id="focus"></div>
+      <canvas id="net" width="1340" height="1000" aria-label="28x28 pixel grid, two 126-unit ReLU hidden layers (3x42 grids), and ten output neurons"></canvas>
+    </div>
+
+    <div>
+      <h2>Prediction</h2>
+      <div class="result" id="resbox" aria-live="polite">
+        <div id="num">–</div>
+        <aside><span id="score">—</span>confidence</aside>
+      </div>
+      <div class="cmp-box" id="cmpbox">Draw a digit or click <b>Next sample →</b></div>
+      <div id="bars"></div>
+    </div>
+  </section>
+
+  <div class="studio">
+    <article>
+      <div class="line"><h2>Training replay</h2><button id="run">▷ Replay</button></div>
+      <span id="epoch"></span>
+      <input id="seek" aria-label="Training epoch" type="range" min="0" max="12" value="12">
+      <div id="opt-note">Recorded weights · Adam (lr=0.001)</div>
+    </article>
+
+    <article>
+      <div class="line"><h2>Output weights (126 × 10)</h2><span><span id="neg">−</span> / <span id="pos">+</span></span></div>
+      <canvas id="heat" width="1008" height="200" aria-label="126 hidden units across, output digits 0 through 9 down. Select a weight to inspect."></canvas>
+    </article>
+
+    <article>
+      <div class="line"><h2 id="label"></h2><span id="delta"></span></div>
+      <span class="metric" id="weight"></span>
+      <div id="fp8bits"></div>
+      <canvas id="trace" width="520" height="100" aria-label="Selected weight by epoch"></canvas>
+    </article>
+
+    <article>
+      <div class="line"><h2>Training loss</h2><span id="acc"></span></div>
+      <span class="metric" id="cost"></span>
+      <div style="font-size:11px;color:#888;min-height:16px" id="val-ep"></div>
+      <canvas id="loss" width="520" height="100" aria-label="Cross entropy by epoch"></canvas>
+    </article>
+  </div>
+
+  <footer>
+    <small>My drawings</small>
+    <div id="history">Draw a digit to begin</div>
+    <div id="accuracy"></div>
+  </footer>
+
+  <details>
+    <summary id="details-sum">Model details · 116,182 parameters · FP32 vs FP8 [1,5,2]</summary>
+    <p>
+      This standalone viewer runs your trained PyTorch <code>NeuralNetwork</code> from <code>NN_MNIST.py</code>
+      (<b>784 → 126 → 126 → 10</b> with <b>ReLU</b> hidden activations, based on Huynh 2017) directly in the browser,
+      and lets you toggle live between <b>32-bit IEEE FP32</b> weights and post-training quantized
+      <b>8-bit FP8 [1,5,2]</b> weights (1 sign bit, 5 exponent bits with bias 15, 2 fraction bits, flush-to-zero) from <code>fp8_152.py</code>.
+    </p>
+    <p>
+      <b>Shortcuts:</b> Press <b>C</b> to clear the drawing pad, <b>Q</b> to toggle between <b>FP32</b> and <b>FP8 [1,5,2]</b>,
+      and <b>F</b> for full screen. Hover over any pixel, any neuron in the two <code>3 × 42</code> hidden-layer blocks, or any output digit
+      to inspect its activation in both precisions and highlight its strongest connections. Click any cell in the <code>126 × 10</code>
+      output weight heatmap to inspect its FP32 training trajectory and its exact 8-bit <code>FP8_152</code> binary encoding.
+    </p>
+    <p id="stats"></p>
+    <canvas id="chart" width="1200" height="320"></canvas>
+  </details>
+</main>
+
+<script>
+const RAW = MODEL_DATA;
+const $ = id => document.getElementById(id);
+const tau = 2 * Math.PI;
+
+// --- Base64 Binary Decoders ---
+function b64ToBytes(b64) {
+  const bin = atob(b64), len = bin.length, out = new Uint8Array(len);
+  for (let i = 0; i < len; i++) out[i] = bin.charCodeAt(i);
+  return out;
+}
+function b64ToFloat32(b64) {
+  const bytes = b64ToBytes(b64);
+  return new Float32Array(bytes.buffer, bytes.byteOffset, bytes.byteLength / 4);
+}
+
+const SHAPES = [[784, 126], [126, 126], [126, 10]];
+const LUT = new Float32Array(RAW.fp8_lut);
+
+// Unpack flat parameter streams: [W1, b1, W2, b2, W3, b3]
+function unpackFP32(flat) {
+  let off = 0;
+  const out = [];
+  for (const [r, c] of SHAPES) {
+    out.push(flat.subarray(off, off + r * c)); off += r * c;
+    out.push(flat.subarray(off, off + c));     off += c;
+  }
+  return out;
+}
+function unpackFP8(codes) {
+  let off = 0;
+  const floats = [], rawCodes = [];
+  for (const [r, c] of SHAPES) {
+    const wCode = codes.subarray(off, off + r * c); off += r * c;
+    const bCode = codes.subarray(off, off + c);     off += c;
+    const wF = new Float32Array(r * c), bF = new Float32Array(c);
+    for (let i = 0; i < wCode.length; i++) wF[i] = LUT[wCode[i]];
+    for (let i = 0; i < bCode.length; i++) bF[i] = LUT[bCode[i]];
+    floats.push(wF, bF);
+    rawCodes.push(wCode, bCode);
+  }
+  return { floats, rawCodes };
+}
+
+const fp32Params = unpackFP32(b64ToFloat32(RAW.fp32_b64));
+const fp8Unpacked = unpackFP8(b64ToBytes(RAW.fp8_b64));
+const fp8Params = fp8Unpacked.floats;
+const fp8Codes = fp8Unpacked.rawCodes; // [W1_c, b1_c, W2_c, b2_c, W3_c, b3_c]
+
+// Unpack checkpoints: (epochs+1) snapshots of W3 (126 x 10 = 1260 floats each)
+const maxEpoch = RAW.epochs;
+const ckptFlat = b64ToFloat32(RAW.ckpt_b64);
+const checkpoints = [];
+for (let e = 0; e <= maxEpoch; e++) {
+  checkpoints.push(ckptFlat.subarray(e * 1260, (e + 1) * 1260));
+}
+
+// Unpack embedded test samples: N x 784 uint8
+const sampleBytes = b64ToBytes(RAW.samples_b64);
+const numSamples = RAW.labels.length;
+function getSample(idx) {
+  const slice = sampleBytes.subarray(idx * 784, (idx + 1) * 784);
+  const out = new Float32Array(784);
+  for (let i = 0; i < 784; i++) out[i] = slice[i] / 255.0;
+  return out;
+}
+
+// --- Fast TypedArray Forward Pass ---
+function denseReLU(x, W, b, nIn, nOut, applyRelu) {
+  const out = new Float32Array(nOut);
+  for (let j = 0; j < nOut; j++) out[j] = b[j];
+  for (let i = 0; i < nIn; i++) {
+    const xi = x[i];
+    if (xi === 0) continue;
+    const rowOff = i * nOut;
+    for (let j = 0; j < nOut; j++) out[j] += xi * W[rowOff + j];
+  }
+  if (applyRelu) {
+    for (let j = 0; j < nOut; j++) if (out[j] < 0) out[j] = 0;
+  }
+  return out;
+}
+
+function softmax(z) {
+  let mx = -Infinity;
+  for (let i = 0; i < z.length; i++) if (z[i] > mx) mx = z[i];
+  const p = new Float32Array(z.length);
+  let s = 0;
+  for (let i = 0; i < z.length; i++) { p[i] = Math.exp(z[i] - mx); s += p[i]; }
+  for (let i = 0; i < z.length; i++) p[i] /= s;
+  return p;
+}
+
+function inferWith(x, params) {
+  const [W1, b1, W2, b2, W3, b3] = params;
+  const h1 = denseReLU(x, W1, b1, 784, 126, true);
+  const h2 = denseReLU(h1, W2, b2, 126, 126, true);
+  const z  = denseReLU(h2, W3, b3, 126, 10, false);
+  const p  = softmax(z);
+  return [x, h1, h2, p, z];
+}
+
+function argmax(arr) {
+  let best = 0;
+  for (let i = 1; i < arr.length; i++) if (arr[i] > arr[best]) best = i;
+  return best;
+}
+
+// Categorize embedded samples
+const mistakesFP32 = [], mistakesFP8 = [], disagreements = [];
+for (let i = 0; i < numSamples; i++) {
+  const s = getSample(i), lbl = RAW.labels[i];
+  const p32 = argmax(inferWith(s, fp32Params)[3]);
+  const p8  = argmax(inferWith(s, fp8Params)[3]);
+  if (p32 !== lbl) mistakesFP32.push(i);
+  if (p8 !== lbl)  mistakesFP8.push(i);
+  if (p32 !== p8)  disagreements.push(i);
+}
+if (!disagreements.length) $('diffbtn').style.display = 'none';
+
+// --- FP8 Bit Formatter ---
+function formatFP8Bits(code) {
+  const s = (code >> 7) & 1, e = (code >> 2) & 0x1f, f = code & 3;
+  const binStr = s + ' ' + e.toString(2).padStart(5, '0') + ' ' + f.toString(2).padStart(2, '0');
+  const hexStr = '0x' + code.toString(16).toUpperCase().padStart(2, '0');
+  let desc = '';
+  if (e === 0) desc = 'FTZ zero';
+  else if (e === 31 && f === 0) desc = (s ? '-' : '+') + 'Inf';
+  else if (e === 31) desc = 'NaN';
+  else desc = (s ? '-' : '+') + (1 + f / 4).toFixed(2) + '×2^' + (e - 15);
+  return `FP8 [${binStr}] (${hexStr}) = ${LUT[code].toFixed(5)} (${desc})`;
+}
+
+// --- Interactive State ---
+let mode = 'fp32'; // 'fp32' or 'fp8'
+let hoveredNode = null; // {l, i}
+let latestInput = new Float32Array(784);
+let currentThumb = null, prediction = -1;
+let sparks = [], isExample = false, sampleIdx = -1, mistakeCursor = 0, diffCursor = 0, down = false;
+
+const pad = $('pad'), pen = pad.getContext('2d');
+const net = $('net'), ctx = net.getContext('2d');
+const base = document.createElement('canvas');
+base.width = 1340; base.height = 1000;
+const g = base.getContext('2d');
+const colors = ['#f5f3ec', '#ffe2bd', '#ffb36d', '#ff9648'];
+const colorsFP8 = ['#eef8fb', '#bceaf7', '#72cde9', '#3ec0e8'];
+
+$('seek').max = maxEpoch;
+$('seek').value = maxEpoch;
+
+// --- Fast Top-K Edge Selector (no large allocations) ---
+function selectTopEdges(inAct, outNorm, W, nIn, nOut, topK, filterLayer, filterIdx) {
+  // Returns array of [i, j, score, rawW] sorted descending by score
+  const top = [];
+  let minScore = 0;
+  for (let i = 0; i < nIn; i++) {
+    const ai = inAct[i];
+    if (ai <= 0) continue;
+    if (filterLayer === 'in' && i !== filterIdx) continue;
+    const rowOff = i * nOut;
+    for (let j = 0; j < nOut; j++) {
+      if (filterLayer === 'out' && j !== filterIdx) continue;
+      const on = outNorm[j];
+      if (on <= 0 && filterLayer !== 'out') continue;
+      const w = W[rowOff + j];
+      const score = Math.abs(w * ai) * (filterLayer === 'out' ? 1 : on);
+      if (score <= 0) continue;
+      if (top.length < topK) {
+        top.push([i, j, score, w]);
+        if (top.length === topK) {
+          top.sort((a, b) => b[2] - a[2]);
+          minScore = top[topK - 1][2];
+        }
+      } else if (score > minScore) {
+        let pos = topK - 1;
+        while (pos > 0 && top[pos - 1][2] < score) {
+          top[pos] = top[pos - 1];
+          pos--;
+        }
+        top[pos] = [i, j, score, w];
+        minScore = top[topK - 1][2];
+      }
+    }
+  }
+  if (top.length < topK) top.sort((a, b) => b[2] - a[2]);
+  return top;
+}
+
+// --- Node Coordinate Geometry (670 x 500 logical canvas) ---
+function buildPoints(layers, aspect) {
+  const pts = [];
+  // Layer 0: 28x28 grid centered at (96, 242)
+  const l0 = [], pitch = 5.5;
+  let max0 = 0;
+  for (let i = 0; i < 784; i++) if (layers[0][i] > max0) max0 = layers[0][i];
+  for (let i = 0; i < 784; i++) {
+    const col = i % 28, row = (i / 28) | 0;
+    const x = 96 + (col - 13.5) * pitch / aspect;
+    const y = 242 + (row - 13.5) * pitch;
+    l0.push([x, y, max0 > 0 ? layers[0][i] / max0 : 0]);
+  }
+  pts.push(l0);
+
+  // Layer 1 & 2: 126 neurons arranged in 3 x 42 grid
+  for (let l = 1; l <= 2; l++) {
+    const arr = layers[l], lay = [];
+    let mx = 0;
+    for (let i = 0; i < 126; i++) if (arr[i] > mx) mx = arr[i];
+    const centerX = l === 1 ? 286 : 450;
+    const colGap = 15.5 / aspect;
+    const rowGap = 10.1;
+    for (let i = 0; i < 126; i++) {
+      const col = (i / 42) | 0; // 0, 1, 2
+      const row = i % 42;       // 0..41
+      const x = centerX + (col - 1) * colGap;
+      const y = 242 + (row - 20.5) * rowGap;
+      lay.push([x, y, mx > 0 ? arr[i] / mx : 0]);
+    }
+    pts.push(lay);
+  }
+
+  // Layer 3: 10 Softmax output digits
+  const l3 = [], arr3 = layers[3];
+  let mx3 = 0;
+  for (let i = 0; i < 10; i++) if (arr3[i] > mx3) mx3 = arr3[i];
+  for (let i = 0; i < 10; i++) {
+    const x = 602;
+    const y = 242 + (i - 4.5) * 38;
+    l3.push([x, y, mx3 > 0 ? arr3[i] / mx3 : 0]);
+  }
+  pts.push(l3);
+  return pts;
+}
+
+let cachedInspect = [];
+let lastBoth = null;
+
+function render(x) {
+  latestInput = x;
+  const aspect = net.clientWidth && net.clientHeight ? Math.min(2.2, net.clientWidth / net.clientHeight / 1.34) : 1;
+  const label = (t, a, b) => { g.save(); g.translate(a, b); g.scale(1 / aspect, 1); g.fillText(t, 0, 0); g.restore(); };
+
+  let blank = true;
+  for (let i = 0; i < 784; i++) if (x[i] > 0.001) { blank = false; break; }
+
+  const res32 = blank ? [x, new Float32Array(126), new Float32Array(126), new Float32Array(10), new Float32Array(10)] : inferWith(x, fp32Params);
+  const res8  = blank ? [x, new Float32Array(126), new Float32Array(126), new Float32Array(10), new Float32Array(10)] : inferWith(x, fp8Params);
+  lastBoth = { res32, res8, blank };
+
+  const activeParams = mode === 'fp32' ? fp32Params : fp8Params;
+  const layers = mode === 'fp32' ? res32 : res8;
+  const pal = mode === 'fp32' ? colors : colorsFP8;
+  const accentHex = mode === 'fp32' ? '#ffab62' : '#72cde9';
+
+  const p = layers[3], top = blank ? -1 : argmax(p);
+  const top32 = blank ? -1 : argmax(res32[3]);
+  const top8  = blank ? -1 : argmax(res8[3]);
+  prediction = top;
+
+  $('resbox').classList.toggle('fp8-mode', mode === 'fp8');
+  $('num').textContent = blank ? '–' : top;
+  $('score').textContent = blank ? '—' : (100 * p[top]).toFixed(1) + '%';
+
+  // Side-by-side FP32 vs FP8 comparison box
+  if (blank) {
+    $('cmpbox').innerHTML = 'Draw a digit or click <b>Next sample →</b>';
+  } else {
+    const c32 = (100 * res32[3][top32]).toFixed(1) + '%';
+    const c8  = (100 * res8[3][top8]).toFixed(1) + '%';
+    const agree = top32 === top8;
+    const deltaConf = (100 * (res8[3][top32] - res32[3][top32]));
+    const dStr = (deltaConf >= 0 ? '+' : '') + deltaConf.toFixed(2) + '%';
+    $('cmpbox').innerHTML =
+      `<span class="tag-fp32">FP32: <b>${top32}</b> (${c32})</span> &nbsp;·&nbsp; ` +
+      `<span class="tag-fp8">FP8: <b>${top8}</b> (${c8})</span><br>` +
+      (agree
+        ? `Match ✓ &nbsp;·&nbsp; Δconf: ${dStr}`
+        : `<span class="mismatch">Disagree! (${top32} vs ${top8})</span> &nbsp;·&nbsp; Δconf: ${dStr}`);
+  }
+
+  // Confidence bars
+  let barsHtml = '';
+  for (let i = 0; i < 10; i++) {
+    const a = p[i], isTop = i === top;
+    const pctText = blank ? '—' : (a > 0 && a < 0.001 ? '&lt;0.1%' : (100 * a).toFixed(1) + '%');
+    barsHtml += `<div style="${isTop ? `color:${accentHex};font-weight:700` : ''}">${i}` +
+      `<em><u style="width:${(a * 100).toFixed(2)}%;${isTop ? `background:${accentHex}` : ''}"></u></em>` +
+      `<strong>${pctText}</strong></div>`;
+  }
+  $('bars').innerHTML = barsHtml;
+
+  // Draw Network Canvas
+  g.setTransform(2, 0, 0, 2, 0, 0);
+  g.clearRect(0, 0, 670, 500);
+  sparks = [];
+
+  const points = buildPoints(layers, aspect);
+  cachedInspect = [];
+  for (let l = 0; l < 4; l++) {
+    for (let i = 0; i < points[l].length; i++) {
+      cachedInspect.push({
+        x: points[l][i][0], y: points[l][i][1], l, i,
+        v32: res32[l][i], v8: res8[l][i]
+      });
+    }
+  }
+
+  let act1 = 0, act2 = 0;
+  for (let i = 0; i < 126; i++) { if (layers[1][i] > 0) act1++; if (layers[2][i] > 0) act2++; }
+  const defaultFocus = blank
+    ? 'Hover over any pixel or neuron to inspect FP32 vs FP8 values'
+    : `[${mode.toUpperCase()}]  ${act1} / 126 active (H1)   ·   ${act2} / 126 active (H2)`;
+  if (!hoveredNode) $('focus').textContent = defaultFocus;
+
+  g.font = '13px Menlo, Consolas, monospace';
+  g.textAlign = 'center';
+  ['28 × 28 pixels', '126 ReLU (3×42)', '126 ReLU (3×42)', 'Softmax (10)'].forEach((t, i) => {
+    g.fillStyle = '#aaa9a5';
+    label(t, [96, 286, 450, 602][i], 484);
+  });
+
+  const weightMats = [activeParams[0], activeParams[2], activeParams[4]];
+  const dims = [[784, 126], [126, 126], [126, 10]];
+  const outNorms = [1, 2, 3].map(l => points[l].map(pt => pt[2]));
+
+  // Subtle background scaffold lines
+  for (let l = 0; l < 3; l++) {
+    g.strokeStyle = '#9c9b96';
+    g.lineWidth = 0.6;
+    g.globalAlpha = blank ? 0.09 : 0.04;
+    const pIn = points[l], pOut = points[l + 1];
+    const step = l === 0 ? 19 : 5;
+    for (let j = 0; j < pOut.length; j += (l < 2 ? 2 : 1)) {
+      for (let k = 0; k < 2; k++) {
+        const idx = (j * step + k * 37) % pIn.length;
+        const [a, b] = pIn[idx], [c, d] = pOut[j], m = (a + c) / 2;
+        g.beginPath(); g.moveTo(a, b); g.bezierCurveTo(m, b, m, d, c, d); g.stroke();
+      }
+    }
+  }
+
+  // Active signal edges
+  if (!blank) {
+    const topCounts = hoveredNode ? [60, 60, 24] : [130, 95, 34];
+    for (let l = 0; l < 3; l++) {
+      let filterType = null, filterIdx = -1;
+      if (hoveredNode) {
+        if (hoveredNode.l === l) { filterType = 'in'; filterIdx = hoveredNode.i; }
+        else if (hoveredNode.l === l + 1) { filterType = 'out'; filterIdx = hoveredNode.i; }
+        else continue; // Only highlight edges connected to hovered neuron
+      }
+      const edges = selectTopEdges(
+        layers[l], outNorms[l], weightMats[l],
+        dims[l][0], dims[l][1], topCounts[l], filterType, filterIdx
+      );
+      if (!edges.length) continue;
+      const maxEdge = edges[0][2] || 1;
+      for (let rank = 0; rank < edges.length; rank++) {
+        const [i, j, score, w] = edges[rank];
+        const [a, b] = points[l][i], [c, d] = points[l + 1][j], m = (a + c) / 2;
+        const color = w < 0 ? '#72cde9' : '#ffab62';
+        const rel = score / maxEdge;
+        g.strokeStyle = color;
+        g.globalAlpha = (hoveredNode ? 0.18 : 0.08) + 0.78 * rel;
+        g.lineWidth = 0.8 + 1.15 * rel;
+        g.beginPath(); g.moveTo(a, b); g.bezierCurveTo(m, b, m, d, c, d); g.stroke();
+        if (rank < 14) sparks.push([a, b, m, c, d, l, rank, color]);
+      }
+    }
+  }
+
+  // Draw Pixels & Neurons
+  g.globalAlpha = 1;
+  for (let l = 0; l < 4; l++) {
+    const layerPts = points[l];
+    for (let i = 0; i < layerPts.length; i++) {
+      const [x, y, v] = layerPts[i];
+      const isHov = hoveredNode && hoveredNode.l === l && hoveredNode.i === i;
+
+      if (l === 3 && i === top) {
+        g.fillStyle = mode === 'fp32' ? '#563219' : '#123d4d';
+        g.beginPath(); g.ellipse(x, y, 14.5 / aspect, 14.5, 0, 0, tau); g.fill();
+      }
+      g.fillStyle = l === 0 ? '#232324' : '#353537';
+      g.beginPath();
+      if (l === 0) {
+        const sz = 4.5;
+        g.rect(x - (sz / 2) / aspect, y - sz / 2, sz / aspect, sz);
+      } else {
+        const rad = [0, 3.6, 3.6, 9.5][l];
+        g.ellipse(x, y, rad / aspect, rad, 0, 0, tau);
+      }
+      g.fill();
+
+      if (v > 0.002) {
+        g.shadowColor = g.fillStyle = pal[l];
+        g.shadowBlur = v * (l === 0 ? 6 : 14);
+        g.globalAlpha = Math.sqrt(v);
+        g.fill();
+        g.shadowBlur = 0;
+        g.globalAlpha = 1;
+      }
+
+      if (isHov) {
+        g.strokeStyle = '#fff';
+        g.lineWidth = 1.5;
+        g.stroke();
+      }
+
+      if (l === 3) {
+        g.fillStyle = i === top ? pal[3] : '#a4a39e';
+        label(String(i), x + 22, y + 4);
+      }
+    }
+  }
+
+  drawNetBuffer();
+}
+
+function drawNetBuffer() {
+  ctx.clearRect(0, 0, 1340, 1000);
+  ctx.drawImage(base, 0, 0);
+}
+
+// --- Hover Inspection on #net ---
+net.onpointermove = e => {
+  const r = net.getBoundingClientRect();
+  const mx = 670 * (e.clientX - r.left) / r.width;
+  const my = 500 * (e.clientY - r.top) / r.height;
+  let best = null, bestDist = Infinity;
+  for (let k = 0; k < cachedInspect.length; k++) {
+    const p = cachedInspect[k];
+    const thresh = [3.6, 5.0, 5.0, 13.0][p.l];
+    const d = Math.hypot(p.x - mx, p.y - my);
+    if (d < thresh && d < bestDist) { best = p; bestDist = d; }
+  }
+  const prev = hoveredNode;
+  if (!best) {
+    hoveredNode = null;
+    if (prev) render(latestInput);
+    return;
+  }
+  hoveredNode = { l: best.l, i: best.i };
+  let title = '';
+  if (best.l === 0) {
+    const row = (best.i / 28) | 0, col = best.i % 28;
+    title = `Pixel (${row}, ${col}) [#${best.i}]  ·  intensity: ${best.v32.toFixed(3)}`;
+  } else if (best.l < 3) {
+    const diff = best.v8 - best.v32;
+    title = `Hidden ${best.l} [${best.i + 1}/126]  ·  FP32: ${best.v32.toFixed(4)}  |  FP8: ${best.v8.toFixed(4)}  (Δ ${(diff >= 0 ? '+' : '') + diff.toFixed(4)})`;
+  } else {
+    title = `Output Digit ${best.i}  ·  FP32: ${(100 * best.v32).toFixed(2)}%  |  FP8: ${(100 * best.v8).toFixed(2)}%`;
+  }
+  $('focus').textContent = title;
+  if (!prev || prev.l !== best.l || prev.i !== best.i) render(latestInput);
+};
+net.onpointerleave = () => {
+  if (hoveredNode) { hoveredNode = null; render(latestInput); }
+};
+
+// --- Animated Sparks ---
+let lastFrame = 0;
+function frame(t) {
+  if (t - lastFrame > 16 && sparks.length) {
+    lastFrame = t;
+    drawNetBuffer();
+    for (const [a, b, m, c, d, l, r, color] of sparks) {
+      const u = (t / 2100 + r * 0.273 + l * 0.37) % 1, h = 1 - u;
+      ctx.fillStyle = color;
+      ctx.beginPath();
+      ctx.arc(
+        2 * (a * h ** 3 + 3 * m * h * u + c * u ** 3),
+        2 * (b + (d - b) * u * u * (3 - 2 * u)),
+        4.2, 0, tau
+      );
+      ctx.fill();
+    }
+  }
+  requestAnimationFrame(frame);
+}
+
+// --- Mode Switching (FP32 vs FP8) ---
+function setMode(newMode) {
+  mode = newMode;
+  $('btn-fp32').classList.toggle('active', mode === 'fp32');
+  $('btn-fp8').classList.toggle('active', mode === 'fp8');
+  render(latestInput);
+  timeline();
+}
+$('btn-fp32').onclick = () => setMode('fp32');
+$('btn-fp8').onclick  = () => setMode('fp8');
+
+// --- Sample Display & MNIST 20x20 Center-of-Mass Preprocessing ---
+function showSample(idx, tag) {
+  currentThumb = null;
+  isExample = true;
+  sampleIdx = idx;
+  pen.clearRect(0, 0, 320, 320);
+  const x = getSample(idx);
+  const cell = 320 / 28;
+  for (let j = 0; j < 784; j++) {
+    const a = x[j];
+    if (a <= 0.005) continue;
+    pen.fillStyle = `rgba(246,245,237,${a.toFixed(3)})`;
+    pen.fillRect((j % 28) * cell + 0.4, ((j / 28) | 0) * cell + 0.4, cell - 0.8, cell - 0.8);
+  }
+  const lbl = RAW.labels[idx];
+  $('status').textContent = `${tag || 'Test sample'} #${idx + 1} · true label: ${lbl}`;
+  render(x);
+}
+
+function reset() {
+  currentThumb = null;
+  pen.clearRect(0, 0, 320, 320);
+  isExample = false;
+  render(new Float32Array(784));
+  $('status').textContent = 'Draw a digit (0–9) · Press Q to toggle FP32/FP8';
+}
+
+function readPadToMNIST28() {
+  const buf = pen.getImageData(0, 0, 320, 320).data;
+  let L = 320, T = 320, R = -1, B = -1;
+  for (let i = 0; i < 102400; i++) {
+    if (buf[4 * i + 3] > 24) {
+      const x = i % 320, y = (i / 320) | 0;
+      if (x < L) L = x; if (x > R) R = x;
+      if (y < T) T = y; if (y > B) B = y;
+    }
+  }
+  if (R < L) return reset();
+
+  const w = R - L + 1, h = B - T + 1;
+  // Fit longest dimension into 20 pixels (standard MNIST normalization)
+  const scale = 20.0 / Math.max(w, h, 24);
+  const grid = new Float32Array(784);
+  const cxSrc = (L + R) / 2, cySrc = (T + B) / 2;
+
+  for (let y = T; y <= B; y++) {
+    const gy = 14.0 + (y - cySrc) * scale;
+    const iy = Math.floor(gy), fy = gy - iy;
+    for (let x = L; x <= R; x++) {
+      const alpha = buf[(y * 320 + x) * 4 + 3] / 255.0;
+      if (alpha <= 0.01) continue;
+      const gx = 14.0 + (x - cxSrc) * scale;
+      const ix = Math.floor(gx), fx = gx - ix;
+      const mass = alpha * scale * scale;
+      // Bilinear splat for smooth anti-aliased 28x28 strokes
+      if (ix >= 0 && ix < 28 && iy >= 0 && iy < 28)         grid[iy * 28 + ix]             += mass * (1 - fx) * (1 - fy);
+      if (ix + 1 >= 0 && ix + 1 < 28 && iy >= 0 && iy < 28) grid[iy * 28 + (ix + 1)]       += mass * fx * (1 - fy);
+      if (ix >= 0 && ix < 28 && iy + 1 >= 0 && iy + 1 < 28) grid[(iy + 1) * 28 + ix]       += mass * (1 - fx) * fy;
+      if (ix + 1 >= 0 && ix + 1 < 28 && iy + 1 >= 0 && iy + 1 < 28) grid[(iy + 1) * 28 + (ix + 1)] += mass * fx * fy;
+    }
+  }
+
+  // Center-of-mass shift (clamped to +-3 px so strokes never clip)
+  let sumM = 0, cmX = 0, cmY = 0;
+  for (let i = 0; i < 784; i++) {
+    const v = Math.min(1, grid[i] * 1.25);
+    grid[i] = v;
+    sumM += v;
+    cmX += v * (i % 28);
+    cmY += v * ((i / 28) | 0);
+  }
+  const out = new Float32Array(784);
+  if (sumM > 0) {
+    const dx = Math.max(-3, Math.min(3, Math.round(13.5 - cmX / sumM)));
+    const dy = Math.max(-3, Math.min(3, Math.round(13.5 - cmY / sumM)));
+    for (let r = 0; r < 28; r++) {
+      const nr = r + dy;
+      if (nr < 0 || nr >= 28) continue;
+      for (let c = 0; c < 28; c++) {
+        const nc = c + dx;
+        if (nc >= 0 && nc < 28) out[nr * 28 + nc] = grid[r * 28 + c];
+      }
+    }
+  }
+
+  render(out);
+  $('status').textContent = 'Press C to clear · Press Q to compare FP32 / FP8';
+}
+
+// --- Drawing Pad Events ---
+let prevPt = null;
+function drawStroke(e) {
+  const rect = pad.getBoundingClientRect();
+  const x = (e.clientX - rect.left) * 320 / rect.width;
+  const y = (e.clientY - rect.top) * 320 / rect.height;
+  pen.lineWidth = 25;
+  pen.lineCap = 'round';
+  pen.lineJoin = 'round';
+  pen.strokeStyle = '#f6f5ed';
+  pen.beginPath();
+  pen.moveTo(...(prevPt || [x + 0.1, y]));
+  pen.lineTo(x, y);
+  pen.stroke();
+  prevPt = [x, y];
+  readPadToMNIST28();
+}
+pad.onpointerdown = e => {
+  if (e.isPrimary === false || e.button !== 0) return;
+  stopDemo();
+  if (isExample) reset();
+  pad.setPointerCapture(e.pointerId);
+  down = true;
+  prevPt = null;
+  drawStroke(e);
+};
+pad.onpointermove = e => { if (down && e.isPrimary !== false) drawStroke(e); };
+function finishStroke() {
+  if (!down) return;
+  down = false;
+  if (prediction < 0 || isExample) return;
+  const row = $('history');
+  if (!currentThumb) {
+    if (!row.childElementCount) row.textContent = '';
+    currentThumb = document.createElement('figure');
+    const thumb = document.createElement('canvas');
+    thumb.width = thumb.height = 96;
+    currentThumb.append(thumb, document.createElement('span'), document.createElement('output'));
+    currentThumb.children[1].textContent = '→';
+    row.prepend(currentThumb);
+    if (row.childElementCount > 6) row.lastElementChild.remove();
+  }
+  const tctx = currentThumb.firstElementChild.getContext('2d');
+  tctx.clearRect(0, 0, 96, 96);
+  tctx.drawImage(pad, 0, 0, 96, 96);
+  currentThumb.lastElementChild.textContent = prediction;
+}
+pad.onlostpointercapture = pad.onpointercancel = pad.onpointerup = finishStroke;
+
+// --- Header Controls ---
+let demoTimer = null;
+const playBtn = $('play'), playLabel = playBtn.innerHTML;
+function stopDemo() { clearInterval(demoTimer); demoTimer = null; playBtn.innerHTML = playLabel; }
+function advanceSample() {
+  const prevLbl = sampleIdx >= 0 ? RAW.labels[sampleIdx] : -1;
+  let guard = 0;
+  do { sampleIdx = (sampleIdx + 1) % numSamples; guard++; } while (RAW.labels[sampleIdx] === prevLbl && guard < numSamples);
+  showSample(sampleIdx, 'MNIST Test');
+}
+$('next').onclick = () => { stopDemo(); advanceSample(); };
+$('wrong').onclick = () => {
+  stopDemo();
+  const list = mode === 'fp32' ? mistakesFP32 : mistakesFP8;
+  if (!list.length) return;
+  showSample(list[mistakeCursor++ % list.length], `${mode.toUpperCase()} Mistake`);
+};
+$('diffbtn').onclick = () => {
+  stopDemo();
+  if (!disagreements.length) return;
+  showSample(disagreements[diffCursor++ % disagreements.length], 'FP32 ≠ FP8 Sample');
+};
+playBtn.onclick = () => {
+  if (demoTimer !== null) return stopDemo();
+  playBtn.innerHTML = 'Ⅱ Pause demo';
+  advanceSample();
+  demoTimer = setInterval(advanceSample, 2500);
+};
+$('clear').onclick = () => { stopDemo(); reset(); };
+
+// --- Studio: Training Replay & 126 x 10 Output Weight Heatmap ---
+let curEpoch = maxEpoch, selUnit = 0, selDigit = 0, replayTimer = null;
+// Pick the output weight that changed the most during training as initial focus
+for (let u = 0; u < 126; u++) {
+  for (let d = 0; d < 10; d++) {
+    const idx = u * 10 + d;
+    if (Math.abs(checkpoints[maxEpoch][idx] - checkpoints[0][idx]) >
+        Math.abs(checkpoints[maxEpoch][selUnit * 10 + selDigit] - checkpoints[0][selUnit * 10 + selDigit])) {
+      selUnit = u; selDigit = d;
+    }
+  }
+}
+
+function drawMiniCurve(id, values, at, col, refLevel) {
+  const q = $(id).getContext('2d');
+  let lo = Math.min(...values), hi = Math.max(...values);
+  if (refLevel !== undefined) { lo = Math.min(lo, refLevel); hi = Math.max(hi, refLevel); }
+  const x = i => 10 + 500 * i / Math.max(1, values.length - 1);
+  const y = v => 88 - 76 * (v - lo) / (hi - lo || 1);
+  q.clearRect(0, 0, 520, 100);
+
+  if (refLevel !== undefined) {
+    q.save();
+    q.strokeStyle = '#72cde9';
+    q.globalAlpha = 0.55;
+    q.setLineDash([5, 4]);
+    q.lineWidth = 2;
+    q.beginPath(); q.moveTo(10, y(refLevel)); q.lineTo(510, y(refLevel)); q.stroke();
+    q.restore();
+  }
+
+  for (const end of [values.length - 1, at]) {
+    if (end < 0) continue;
+    q.beginPath();
+    q.strokeStyle = end === at ? col : '#424242';
+    q.lineWidth = 3.5;
+    values.forEach((v, i) => { if (i <= end) q.lineTo(x(i), y(v)); });
+    q.stroke();
+  }
+  if (at >= 0 && at < values.length) {
+    q.fillStyle = col;
+    q.beginPath(); q.arc(x(at), y(values[at]), 6, 0, tau); q.fill();
+  }
+}
+
+function timeline() {
+  const hctx = $('heat').getContext('2d');
+  const snap = checkpoints[curEpoch];
+  const w3Codes = fp8Codes[4]; // 126 * 10 uint8 codes at final epoch
+  const idx = selUnit * 10 + selDigit;
+
+  const useFP8 = mode === 'fp8' && curEpoch === maxEpoch;
+  const val32 = snap[idx];
+  const code8 = w3Codes[idx];
+  const val8  = LUT[code8];
+  const shownVal = useFP8 ? val8 : val32;
+  const prevVal = snap[idx] - checkpoints[Math.max(0, curEpoch - 1)][idx];
+
+  hctx.clearRect(0, 0, 1008, 200);
+  const cellW = 1008 / 126; // 8px per hidden unit
+  const cellH = 20;         // 20px per output digit
+  for (let u = 0; u < 126; u++) {
+    for (let d = 0; d < 10; d++) {
+      const k = u * 10 + d;
+      const v = useFP8 ? LUT[w3Codes[k]] : snap[k];
+      hctx.fillStyle = v >= 0 ? '#ffaa60' : '#72cde9';
+      hctx.globalAlpha = 0.08 + 0.92 * Math.min(1, Math.abs(v) / 0.85);
+      hctx.fillRect(u * cellW + 0.5, d * cellH + 1.5, cellW - 1, cellH - 3);
+    }
+  }
+  hctx.globalAlpha = 1;
+  hctx.strokeStyle = '#fff';
+  hctx.lineWidth = 2;
+  hctx.strokeRect(selUnit * cellW, selDigit * cellH + 0.5, cellW, cellH - 1);
+
+  $('seek').value = curEpoch;
+  $('epoch').textContent = `Epoch ${String(curEpoch).padStart(2, '0')} / ${maxEpoch}`;
+  $('label').textContent = `H₂[${selUnit + 1}] → Digit ${selDigit}`;
+  $('delta').textContent = curEpoch
+    ? (useFP8 ? `Δq ${(val8 - val32 >= 0 ? '+' : '') + (val8 - val32).toFixed(4)}` : `Δ ${(prevVal >= 0 ? '+' : '') + prevVal.toFixed(4)}`)
+    : 'init';
+  $('weight').textContent = (shownVal >= 0 ? '+' : '') + shownVal.toFixed(5) + (useFP8 ? ' (FP8)' : ' (FP32)');
+  $('fp8bits').textContent = formatFP8Bits(code8);
+
+  const hist = RAW.history; // [[train_loss, train_acc, test_acc], ...]
+  $('cost').textContent = curEpoch ? hist[curEpoch - 1][0].toFixed(4) : '—';
+  $('acc').textContent = curEpoch ? (hist[curEpoch - 1][1]).toFixed(2) + '% train' : '';
+  $('val-ep').textContent = curEpoch ? `Test acc at epoch ${curEpoch}: ${hist[curEpoch - 1][2].toFixed(2)}%` : 'Before training (He/Kaiming init)';
+
+  const traceSeries = checkpoints.map(w => w[idx]);
+  drawMiniCurve('trace', traceSeries, curEpoch, shownVal >= 0 ? '#ffaf68' : '#72cde9', curEpoch === maxEpoch ? val8 : undefined);
+  drawMiniCurve('loss', hist.map(v => v[0]), curEpoch - 1, '#ffbc80');
+}
+
+function stopReplay() {
+  clearInterval(replayTimer);
+  replayTimer = null;
+  $('run').textContent = curEpoch === maxEpoch ? '▷ Replay' : '▷ Play';
+}
+$('run').onclick = () => {
+  if (replayTimer !== null) return stopReplay();
+  if (curEpoch === maxEpoch) curEpoch = 0;
+  timeline();
+  $('run').textContent = 'Ⅱ Pause';
+  replayTimer = setInterval(() => {
+    curEpoch++;
+    timeline();
+    if (curEpoch === maxEpoch) stopReplay();
+  }, 380);
+};
+$('seek').oninput = e => { curEpoch = +e.target.value; stopReplay(); timeline(); };
+$('heat').onpointerdown = e => {
+  const r = $('heat').getBoundingClientRect();
+  selUnit  = Math.max(0, Math.min(125, Math.floor((e.clientX - r.left) / r.width * 126)));
+  selDigit = Math.max(0, Math.min(9,   Math.floor((e.clientY - r.top) / r.height * 10)));
+  timeline();
+};
+
+// --- Footer & Details Summary Charts ---
+$('accuracy').innerHTML =
+  `10,000 MNIST test digits &nbsp;·&nbsp; <span style="color:#ffab62">FP32: ${RAW.test_fp32_acc.toFixed(2)}%</span>` +
+  ` &nbsp;|&nbsp; <span style="color:#72cde9">FP8 [1,5,2]: ${RAW.test_fp8_acc.toFixed(2)}%</span>` +
+  ` &nbsp;(${RAW.agree_pct.toFixed(2)}% agreement)`;
+
+const qChart = $('chart').getContext('2d'), hist = RAW.history;
+qChart.font = '20px Menlo, Consolas, monospace';
+const maxLoss = Math.max(...hist.map(h => h[0]), 0.35);
+['Training loss', 'Train vs Test accuracy (%)'].forEach((name, j) => {
+  const ox = 30 + j * 600;
+  qChart.fillStyle = colors[j];
+  qChart.fillText(name, ox, 36);
+  if (j === 0) {
+    qChart.beginPath();
+    qChart.strokeStyle = '#ffab62';
+    qChart.lineWidth = 4;
+    hist.forEach((v, i) => {
+      const px = ox + 520 * i / Math.max(1, hist.length - 1);
+      const py = 255 - 190 * (v[0] / maxLoss);
+      i ? qChart.lineTo(px, py) : qChart.moveTo(px, py);
+    });
+    qChart.stroke();
+  } else {
+    // Plot both train acc (amber) and test acc (cyan)
+    [[1, '#ffab62', 'Train'], [2, '#72cde9', 'Test']].forEach(([colIdx, colHex, lbl], k) => {
+      qChart.beginPath();
+      qChart.strokeStyle = colHex;
+      qChart.lineWidth = 3.5;
+      hist.forEach((v, i) => {
+        const px = ox + 520 * i / Math.max(1, hist.length - 1);
+        const py = 255 - 190 * Math.max(0, (v[colIdx] - 90) / 10);
+        i ? qChart.lineTo(px, py) : qChart.moveTo(px, py);
+      });
+      qChart.stroke();
+      qChart.fillStyle = colHex;
+      qChart.fillText(lbl, ox + 360 + k * 90, 36);
+    });
+  }
+  qChart.fillStyle = '#888';
+  qChart.fillText(`Epoch 1                           Epoch ${maxEpoch}`, ox, 298);
+});
+
+$('stats').textContent =
+  `Over ${maxEpoch} epochs on 60,000 MNIST training digits, cross-entropy loss dropped from ` +
+  `${hist[0][0].toFixed(4)} to ${hist[hist.length - 1][0].toFixed(4)}. On the full 10,000-image MNIST test set, ` +
+  `FP32 achieved ${RAW.test_fp32_acc.toFixed(2)}% (${RAW.test_fp32_correct}/10,000) and post-training quantized ` +
+  `FP8 [1,5,2] achieved ${RAW.test_fp8_acc.toFixed(2)}% (${RAW.test_fp8_correct}/10,000), agreeing on ${RAW.agree_pct.toFixed(2)}% of all test predictions. ` +
+  `${numSamples} representative test digits (including mistakes and FP32≠FP8 edge cases) are embedded offline in this file.`;
+
+// --- Fullscreen & Keyboard Shortcuts ---
+$('full').onclick = async () => {
+  try {
+    if (document.fullscreenElement) await document.exitFullscreen();
+    else await document.documentElement.requestFullscreen();
+  } catch {
+    $('fullnote').textContent = 'Use the browser’s full screen command (F11).';
+  }
+};
+document.onfullscreenchange = () => {
+  $('fulltext').textContent = document.fullscreenElement ? 'Exit full screen' : 'Full screen';
+};
+document.onkeydown = e => {
+  if (e.metaKey || e.ctrlKey || e.altKey || e.repeat || down) return;
+  const k = e.key.toLowerCase();
+  if (k === 'c') $('clear').onclick();
+  else if (k === 'f') $('full').onclick();
+  else if (k === 'q') setMode(mode === 'fp32' ? 'fp8' : 'fp32');
+};
+
+timeline();
+reset();
+if (typeof ResizeObserver !== 'undefined') new ResizeObserver(() => render(latestInput)).observe(net);
+if (!matchMedia('(prefers-reduced-motion: reduce)').matches) requestAnimationFrame(frame);
+</script>
+</body>
+</html>

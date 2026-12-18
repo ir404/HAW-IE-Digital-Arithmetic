@@ -1,6 +1,10 @@
 # macOS
 .DS_Store
 
+# Windows
+Thumbs.db
+Desktop.ini
+
 # VS Code & extensions
 .vscode/
 tempCodeRunnerFile.*
@@ -13,5 +17,13 @@ __pycache__/
 .venv/
 venv/
 
+# PyTorch checkpoints
+*.pt
+*.pth
+*.ckpt
+
+# Course & dataset directories
 lecture_slides/
 data/
+MNIST/
+*-idx*-ubyte*
